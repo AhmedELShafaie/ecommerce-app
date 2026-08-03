@@ -1,0 +1,3 @@
+[submodule "My-Expenses"]
+	path = My-Expenses
+	url = https://github.com/AhmedELShafaie/My-Expenses.git
