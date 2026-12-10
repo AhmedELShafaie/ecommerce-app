@@ -15,5 +15,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: tuxcarectl guard check
       - run: tuxcarectl guard setup --ci
-      - run: npm ci              # the install step of your project, through the guard
+      - name: Install Node dependencies across all folders
+        run: |
+          find . -name "package-lock.json" -not -path "*/node_modules/*" -execdir npm ci \;
       - run: tuxcarectl sca --fail-on high
