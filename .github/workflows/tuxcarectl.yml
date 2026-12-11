@@ -9,7 +9,18 @@ jobs:
     env:
       TUXCARE_PORTAL_TOKEN: ${{ secrets.TUXCARE_PORTAL_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      # Pinned to a commit hash: tuxcarectl flags tag references because a tag
+      # can be moved to other code after the scan has vouched for it.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Install the Go toolchain that go.mod declares (1.27.5), which is also the
+      # one product-service/Dockerfile builds with. Without this step the runner's
+      # own Go is used whenever it is newer than the go.mod minimum, and stdlib
+      # advisories are then scored against a release the project never ships.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: product-service/go.mod
+
       - run: |
           curl -fsSL https://repo.tuxcare.cloud/get/tuxcarectl | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
