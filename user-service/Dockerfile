@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 WORKDIR /app
 COPY user-service/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt && \
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt && \
 mkdir ./generated 
 COPY proto/ /proto/
 COPY user-service/server.py ./
