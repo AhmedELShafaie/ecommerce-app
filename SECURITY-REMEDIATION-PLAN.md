@@ -43,10 +43,10 @@ major moves below.
 | Go stdlib | 1.24.5 | 1.27.5 | 67 | toolchain | product-service |
 | protobufjs | 7.5.4 | 7.6.6 | 42 | minor | all 3 npm |
 | golang.org/x/net | 0.22.0 | 0.64.0 | 23 | minor | product-service |
-| @grpc/grpc-js | 1.14.3 | 1.14.5 | 12 | patch | all 3 npm |
+| @grpc/grpc-js | 1.14.3 | 1.14.7 | 12 | patch | all 3 npm |
 | google.golang.org/grpc | 1.64.0 | 1.83.2 | 6 | minor | product-service |
-| qs | 6.14.1 | 6.16.1 | 4 | via express | api-gateway |
-| @protobufjs/utf8 | 1.1.0 | 1.1.1 | 3 | patch | all 3 npm |
+| qs | 6.14.1 | 6.16.3 | 4 | lockfile | api-gateway |
+| @protobufjs/utf8 | 1.1.0 | 1.1.2 | 3 | patch | all 3 npm |
 | golang.org/x/mod | 0.14.0 | 0.42.0 | 2 | minor | product-service |
 | golang.org/x/text | 0.14.0 | 0.44.0 | 2 | minor | product-service |
 | body-parser | 1.20.4 | 1.20.9 | 2 | via express | api-gateway |
@@ -132,31 +132,59 @@ Two deviations from the original target, both found during execution:
 `go test ./...` reports **no test files** in product-service. Nothing was validated
 behaviourally — worth adding before this reaches production.
 
-### Wave 2 — the three Node services (clears 65 of 66)
+### Wave 2 — the three Node services — DONE (66 → 0)
 
-No manifest edits needed. Every fix is inside the declared ranges:
-`@grpc/grpc-js ^1.9.14` admits 1.14.5; `protobufjs` rides `@grpc/proto-loader`; and
-**express 4.22.3** — inside the existing `^4.18.2` — re-pins `qs ~6.16.0`,
-`path-to-regexp ~0.1.13`, `body-parser ~1.20.5`, `proxy-addr ~2.0.7`. That closes
-the critical proxy-addr bug with no Express 5 migration.
+Applied on branch `security/sca-remediation-wave2`.
 
-```bash
-for s in api-gateway cart-service order-service; do
-  (cd $s && npm ci) && tuxcarectl fix --dir $s
-done
-```
+| Package | From | To | Services |
+| --- | --- | --- | --- |
+| protobufjs | 7.5.4 | 7.6.6 | all 3 |
+| @grpc/grpc-js | 1.14.3 | 1.14.7 | all 3 |
+| @protobufjs/utf8 | 1.1.0 | 1.1.2 | all 3 |
+| body-parser | 1.20.4 | 1.20.9 | api-gateway |
+| qs | 6.14.1 | 6.16.3 | api-gateway |
+| proxy-addr | 2.0.7 | 2.0.8 | api-gateway |
+| path-to-regexp | 0.1.12 | 0.1.13 | api-gateway |
+| uuid | 9.0.1 | 11.1.1 | order-service |
 
-Install first, then fix — running `fix` without `node_modules` produced the 9
-`no_file` refusals.
+Smaller transitive moves rode along: `@protobufjs/codegen`, `eventemitter`,
+`fetch`, `es-object-atoms`, `hasown`, `object-inspect`, `side-channel`,
+`side-channel-list`. `@protobufjs/inquire` was dropped entirely.
 
-### Wave 3 — the two needing judgment (clears 3)
+Verification: a baseline `npm run build` was captured for all three services
+*before* any change (all clean), so post-upgrade results are comparable. All three
+still build clean. Re-scan reports **0 findings** across all three.
 
-- **uuid 9 → 11** (order-service). A real major, but the blast radius is one import
-  and one call in `src/index.ts`. The `v4` named export survives in v11, and
-  `module: commonjs` + `esModuleInterop` resolves it. Drop `@types/uuid`; v11 ships
-  its own types.
-- **Python protobuf** needs ≥ 5.29.6, but `grpcio-tools==1.60.0` pins `protobuf<5`.
-  grpcio and grpcio-tools must move together. Add a real lockfile at the same time.
+Two things differed from plan:
+
+- **Express was never bumped.** `fix` moved `qs`, `body-parser`, `proxy-addr` and
+  `path-to-regexp` directly in the lockfile rather than pulling express 4.22.3.
+  Same outcome, smaller blast radius — express itself is untouched.
+- **uuid 9 → 11 landed here, not in Wave 3.** With `node_modules` present, `fix`
+  could edit `package.json` and took the major. Because order-service has no tests,
+  it was verified by hand: `require('uuid').v4()` returns a valid v4 UUID under
+  CommonJS, and `tsc` compiles. `@types/uuid@9` was then removed — uuid v11 bundles
+  its own types and the stale stub could shadow them. The build stays clean without it.
+
+### Wave 3 — user-service (Python)
+
+The uuid item moved into Wave 2, so only the Python work remains.
+
+`protobuf 4.25.1` needs ≥ 5.29.6, but `grpcio-tools==1.60.0` pins `protobuf<5`, so
+grpcio and grpcio-tools must move together. Add a real lockfile at the same time:
+until one exists, the default scan refuses this service and only its 3 direct pins
+are ever checked. Everything transitive under grpcio is still unmeasured.
+
+## Status
+
+| Wave | Scope | Findings | State |
+| --- | --- | ---: | --- |
+| 1 | product-service (Go) | 101 → 0 | done |
+| 2 | api-gateway, cart-service, order-service (npm) | 66 → 0 | done |
+| 3 | user-service (Python) | 2+ → — | open |
+
+A full-repo `tuxcarectl sca` now returns **0 findings** across 291 components. The
+only outstanding refusal is `user-service/requirements.txt`.
 
 ## Keeping it closed
 
