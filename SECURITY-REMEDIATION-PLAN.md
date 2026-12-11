@@ -71,27 +71,34 @@ Five of the seven are in product-service and close with Wave 1.
 
 ## Blind spots in the scan itself
 
-These matter more than the counts, because each means real exposure exceeds 167.
+These mattered more than the counts. Two are now closed; one remains.
 
-### 1. The Go numbers are an undercount
+### 1. The Go numbers were an undercount — RESOLVED
 
-The scan measured `stdlib` as 1.24.5 — the Go on the machine that ran it, not the
-Go that builds the artifact. `product-service/Dockerfile` used `golang:1.21-alpine`
-and `go.mod` declared `go 1.21`. What ships is older than what was scored, so the
-67 stdlib findings are a floor. Re-scan inside the build image to get a true number.
+The scan measured `stdlib` as 1.24.5 — the Go on the machine that ran it, not the Go
+that built the artifact. `product-service/Dockerfile` used `golang:1.21-alpine` and
+`go.mod` declared `go 1.21`, so what shipped was older than what was scored.
 
-### 2. user-service is nearly invisible
+Wave 1 pinned both to 1.27.5. The scanner now reports the toolchain as `go1.27.5`,
+matching the build image, so the stdlib number is finally truthful.
 
-`requirements.txt` declares rather than locks, so the default scan refused it.
-Re-running with `--declared` found 2 findings on `protobuf 4.25.1`, but that run
-exited 5: with no virtualenv present, pip could not resolve the dependency tree, so
-only the 3 direct pins were checked. Everything transitive under grpcio is unmeasured.
+### 2. user-service was nearly invisible — RESOLVED
 
-### 3. Base images are out of scope
+`requirements.txt` declared rather than locked, so the default scan refused it
+outright; `--declared` reached only its 3 direct pins and exited 5 because pip could
+not resolve a tree without an environment.
+
+Wave 3 fixed the cause rather than the symptom. The service now resolves fully, with
+no refusals, by either route — see that section for the detail.
+
+### 3. Base images are out of scope — STILL OPEN
 
 `sca` reads application manifests, not OS packages. Nothing has been assessed for
-`alpine:3.19`, `node:20-alpine` or `python:3.12-slim`. Node 20 also appears past EOL
-and should be confirmed. Use `tuxcarectl image` once the services build again.
+`python:3.12-slim`, `node:20-alpine`, `alpine:3.19` or the new `golang:1.27.5-alpine`.
+Node 20 also appears past EOL and should be confirmed. Use `tuxcarectl image`.
+
+This is the one real gap left. A clean `sca` result does **not** mean the images are
+clean.
 
 ## Plan
 
@@ -166,14 +173,54 @@ Two things differed from plan:
   CommonJS, and `tsc` compiles. `@types/uuid@9` was then removed — uuid v11 bundles
   its own types and the stale stub could shadow them. The build stays clean without it.
 
-### Wave 3 — user-service (Python)
+### Wave 3 — user-service — DONE (2 → 0, and now actually scannable)
 
-The uuid item moved into Wave 2, so only the Python work remains.
+Applied on branch `security/sca-remediation-wave3`.
 
-`protobuf 4.25.1` needs ≥ 5.29.6, but `grpcio-tools==1.60.0` pins `protobuf<5`, so
-grpcio and grpcio-tools must move together. Add a real lockfile at the same time:
-until one exists, the default scan refuses this service and only its 3 direct pins
-are ever checked. Everything transitive under grpcio is still unmeasured.
+| Package | From | To |
+| --- | --- | --- |
+| grpcio | 1.60.0 | 1.86.0 |
+| grpcio-tools | 1.60.0 | 1.86.0 |
+| protobuf | 4.25.1 | 7.37.0 |
+| typing-extensions | (untracked) | 4.16.0 |
+
+`grpcio-tools==1.60.0` pinned `protobuf<5`, which blocked both fixes, so all three
+had to move together. protobuf went to 7.37.0 — the version `grpcio-tools 1.86.0`
+resolves to, and well past the 5.29.6 floor the CVEs required. The gRPC stubs in
+`generated/` were regenerated with the new compiler, since they are committed and
+were built by the old one.
+
+**Making the service scannable.** The real problem was that nothing could resolve its
+dependency tree. The fix is the standard pip-tools layout:
+
+- `requirements.in` — the three direct dependencies, with the security floors recorded
+  as comments explaining *why* each minimum exists.
+- `requirements.txt` — compiled from it with `uv pip compile --generate-hashes`,
+  pinning all four packages across 132 hashes.
+- `Dockerfile` now installs with `--require-hashes`, so the image can only ever get
+  the audited artefacts.
+
+One finding worth recording: **tuxcarectl reads a requirements file only when the
+name ends in `.txt`.** A `requirements.lock` was generated first and the scanner
+refused it outright ("Rye wrote this lockfile"). Hence the compiled file keeps the
+`.txt` name rather than a `.lock` suffix.
+
+The service now scans two ways, both complete and both reporting 0 findings:
+
+| Route | Components seen |
+| --- | --- |
+| venv present (local dev) | 4 |
+| `--declared`, no venv (CI) | 4 |
+
+Before this change those numbers were "refused" and "3, partial". The earlier claim
+that a large transitive tree sat unmeasured turned out to be overstated — the whole
+tree is four packages — but it genuinely was unmeasured until now.
+
+**Verification.** user-service has no tests either, so it was checked by hand with a
+live gRPC round trip against the running server: `CreateUser`, `GetUser`, `ListUsers`,
+plus the duplicate-email path returning `ALREADY_EXISTS` and the missing-id path
+returning `NOT_FOUND`. All five passed against a clean hash-verified install. The
+tracked `users.db` was backed up and restored, so it is unchanged.
 
 ## Status
 
@@ -181,14 +228,25 @@ are ever checked. Everything transitive under grpcio is still unmeasured.
 | --- | --- | ---: | --- |
 | 1 | product-service (Go) | 101 → 0 | done |
 | 2 | api-gateway, cart-service, order-service (npm) | 66 → 0 | done |
-| 3 | user-service (Python) | 2+ → — | open |
+| 3 | user-service (Python) | 2 → 0 | done |
 
-A full-repo `tuxcarectl sca` now returns **0 findings** across 291 components. The
-only outstanding refusal is `user-service/requirements.txt`.
+A full-repo `tuxcarectl sca` returns **0 findings across 295 components, with no
+refusals**. All five services are read: three npm lockfiles, one Go module and, for
+the first time, the Python service.
+
+Read that number honestly. It means everything the scanner can see is clean. It does
+not cover container base images (blind spot 3), and `product-service` and
+`user-service` still have no test suite — their upgrades were verified by build, vet
+and hand-run smoke tests, not by tests the repo owns.
 
 ## Keeping it closed
 
 - Add `tuxcarectl check --fail-on high` to CI so new highs cannot land.
-- Run the Go scan inside the build image, not on the runner, or stdlib stays mis-scored.
-- Commit a Python lockfile and re-scan user-service properly.
-- Scan the four base images with `tuxcarectl image` and set a rebuild cadence.
+- Create the venv (or run `--declared`) before scanning user-service in CI; without
+  one the scanner silently refuses the whole service.
+- Recompile `requirements.txt` from `requirements.in` rather than editing it by hand,
+  or the hashes and the pins drift apart.
+- Scan the four base images with `tuxcarectl image` and set a rebuild cadence. This
+  is the last untouched surface.
+- Add tests to product-service and user-service. Three dependency waves have now
+  shipped against them with no behavioural safety net.
